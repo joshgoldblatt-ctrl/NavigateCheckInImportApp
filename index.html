@@ -1,0 +1,1480 @@
+<!DOCTYPE html>
+<!--
+================================================================================
+  App:          LaGuardia Navigate Check-in Import App
+  Version:      1.2
+  Released:     May 3, 2026
+  Developed by: Josh Goldblatt using Claude
+================================================================================
+  CHANGELOG (most recent first)
+--------------------------------------------------------------------------------
+  v1.2  2026-05-03
+    - Removed the "LaGuardia Community College · CCPD" eyebrow line above
+      the page title — it was visual noise that didn't add information,
+      since the metadata box already identifies the app.
+
+  v1.1  2026-05-03
+    - Removed the redundant "App: LaGuardia Navigate Check-in Import App" line
+      from the visible metadata box (the page title already says it). Version,
+      Released, and Developed by remain.
+    - Whitespace-tolerant service handling: when a Student Service exact-matches
+      the master list (case/whitespace-insensitive), the EXPORT now uses the
+      canonical master-list spelling rather than the user's raw input. This
+      fixes a real bug surfaced by "Career Event - Tabling " (trailing space)
+      in production data — previously that value would have exact-matched
+      internally but exported with the trailing space intact, which Navigate
+      could reject.
+    - Duplicate detection now normalizes the Student Service portion of the
+      dedup key (lowercase, whitespace-collapsed) so two rows that differ only
+      by trailing spaces or case are correctly identified as duplicates.
+
+  v1.0  2026-05-03
+    - Initial release
+    - Accepts .xlsx, .xls, and .csv uploads with flexible header matching
+      (case-insensitive, whitespace-tolerant)
+    - Configurable Office field (default "Career Services") used for column C
+      of the export, supporting other offices on demand
+    - Toggle for "Validate against Career Services master list" — when on,
+      uses fuzzy matching (combined Jaccard token overlap + Levenshtein
+      similarity) against 27 known services with an approval workflow before
+      any auto-correction is applied. The combined score handles both typos
+      ("Resumee" → "Resume") and length mismatches ("Career Workshop - Job
+      Search" → "Career Workshop - Internship and Job Search") that pure
+      Levenshtein misses
+    - Duplicate detection: same Student ID + Student Service + Check In Date
+      keeps the first occurrence and flags the rest
+    - Dashboard with totals, per-service breakdown (records + unique students),
+      and review tables for duplicates and invalid services
+    - Per-row checkboxes and "remove all" buttons for both review categories;
+      removed rows are excluded from the export (no undo)
+    - Export produces plain ASCII CSV with CRLF endings, no BOM, header row
+      "GradesFirst Import Version=7,Institution ID=13263", and date/times
+      formatted as text in M/D/YYYY HH:MM military format
+    - Filename pattern: Navigate_Checkin_Import_<Office>_<YYYY-MM-DD>.csv
+================================================================================
+-->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>LaGuardia Navigate Check-in Import App — v1.2</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+  :root {
+    --bg: #f5f3ee;
+    --panel: #ffffff;
+    --ink: #1a1a1a;
+    --ink-soft: #4a4a4a;
+    --ink-faint: #8a8580;
+    --rule: #d9d4cb;
+    --rule-soft: #ebe7df;
+    --accent: #8b2e2e;
+    --accent-soft: #f3e4e0;
+    --ok: #2d5f3f;
+    --ok-soft: #e3eee5;
+    --warn: #a06200;
+    --warn-soft: #f7ecd9;
+    --bad: #8b2e2e;
+    --bad-soft: #f3e0dc;
+    --shadow: 0 1px 0 rgba(0,0,0,0.04), 0 8px 24px -16px rgba(0,0,0,0.12);
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 15px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .frame {
+    max-width: 1180px;
+    margin: 0 auto;
+    padding: 32px 28px 80px;
+  }
+
+  /* ---------- HEADER ---------- */
+  header.app-head {
+    border-bottom: 1px solid var(--ink);
+    padding-bottom: 18px;
+    margin-bottom: 28px;
+  }
+  .eyebrow {
+    font-family: 'JetBrains Mono', 'Menlo', monospace;
+    font-size: 11px;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin-bottom: 10px;
+  }
+  h1 {
+    font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+    font-weight: 400;
+    font-style: italic;
+    font-size: 36px;
+    line-height: 1.05;
+    margin: 0 0 14px 0;
+    letter-spacing: -0.01em;
+  }
+  .meta {
+    font-family: 'JetBrains Mono', 'Menlo', monospace;
+    font-size: 11.5px;
+    color: var(--ink-soft);
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 2px 14px;
+    max-width: 560px;
+  }
+  .meta dt { color: var(--ink-faint); }
+  .meta dd { margin: 0; }
+
+  /* ---------- STEP CARD ---------- */
+  .step {
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 24px 26px;
+    margin-bottom: 20px;
+    box-shadow: var(--shadow);
+  }
+  .step-num {
+    display: inline-block;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin-bottom: 6px;
+  }
+  .step h2 {
+    font-family: 'Iowan Old Style', Palatino, Georgia, serif;
+    font-weight: 400;
+    font-size: 22px;
+    margin: 0 0 4px 0;
+    letter-spacing: -0.005em;
+  }
+  .step .lede {
+    color: var(--ink-soft);
+    font-size: 14px;
+    margin: 0 0 18px 0;
+  }
+
+  /* ---------- FORM CONTROLS ---------- */
+  label.field {
+    display: block;
+    margin-bottom: 16px;
+  }
+  label.field > .lbl {
+    display: block;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin-bottom: 6px;
+  }
+  input[type="text"], input[type="file"] {
+    width: 100%;
+    max-width: 460px;
+    padding: 9px 11px;
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    font-family: inherit;
+    font-size: 14px;
+    background: #fff;
+    color: var(--ink);
+  }
+  input[type="text"]:focus, input[type="file"]:focus {
+    outline: none;
+    border-color: var(--ink);
+  }
+  input[type="file"] {
+    padding: 7px 8px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 12px;
+  }
+
+  .check-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    margin-bottom: 16px;
+  }
+  .check-row input[type="checkbox"] {
+    margin-top: 3px;
+    width: 15px;
+    height: 15px;
+    accent-color: var(--accent);
+  }
+  .check-row label {
+    flex: 1;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .check-row label .hint {
+    display: block;
+    color: var(--ink-faint);
+    font-size: 13px;
+    margin-top: 2px;
+  }
+
+  /* ---------- BUTTONS ---------- */
+  .btn {
+    display: inline-block;
+    padding: 9px 18px;
+    border: 1px solid var(--ink);
+    background: var(--ink);
+    color: #fff;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    cursor: pointer;
+    border-radius: 3px;
+    transition: all 0.12s;
+  }
+  .btn:hover { background: #000; }
+  .btn:disabled { background: var(--ink-faint); border-color: var(--ink-faint); cursor: not-allowed; }
+  .btn.secondary {
+    background: transparent;
+    color: var(--ink);
+  }
+  .btn.secondary:hover { background: var(--ink); color: #fff; }
+  .btn.danger {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .btn.danger:hover { background: #6a2222; border-color: #6a2222; }
+  .btn.small { padding: 6px 12px; font-size: 10.5px; }
+
+  .actions {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+
+  /* ---------- DASHBOARD ---------- */
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    margin-bottom: 22px;
+    overflow: hidden;
+  }
+  .stat {
+    background: #fff;
+    padding: 18px 18px;
+  }
+  .stat .lbl {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    margin-bottom: 6px;
+  }
+  .stat .val {
+    font-family: 'Iowan Old Style', Palatino, Georgia, serif;
+    font-size: 32px;
+    font-weight: 400;
+    line-height: 1;
+  }
+  .stat.dup .val { color: var(--warn); }
+  .stat.bad .val { color: var(--bad); }
+  .stat.ok .val { color: var(--ok); }
+
+  /* ---------- TABLES ---------- */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+  th {
+    text-align: left;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-faint);
+    font-weight: 500;
+    padding: 10px 10px;
+    border-bottom: 1px solid var(--ink);
+    background: var(--bg);
+  }
+  td {
+    padding: 9px 10px;
+    border-bottom: 1px solid var(--rule-soft);
+    vertical-align: top;
+  }
+  tr:hover td { background: #fafaf6; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.mono { font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+
+  .table-wrap {
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    overflow: hidden;
+    background: #fff;
+  }
+
+  /* ---------- COLLAPSIBLE SECTIONS ---------- */
+  details.section {
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    background: #fff;
+    margin-bottom: 14px;
+    overflow: hidden;
+  }
+  details.section[open] { box-shadow: var(--shadow); }
+  details.section > summary {
+    padding: 14px 18px;
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    user-select: none;
+    background: var(--bg);
+    border-bottom: 1px solid transparent;
+  }
+  details.section[open] > summary {
+    border-bottom: 1px solid var(--rule);
+  }
+  details.section > summary::-webkit-details-marker { display: none; }
+  details.section > summary .ttl {
+    font-family: 'Iowan Old Style', Palatino, Georgia, serif;
+    font-size: 17px;
+  }
+  details.section > summary .badge {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    padding: 3px 9px;
+    border-radius: 99px;
+    background: var(--rule-soft);
+    color: var(--ink-soft);
+    margin-left: 10px;
+  }
+  details.section > summary .badge.warn { background: var(--warn-soft); color: var(--warn); }
+  details.section > summary .badge.bad { background: var(--bad-soft); color: var(--bad); }
+  details.section > summary .chev::before {
+    content: "›";
+    font-size: 22px;
+    color: var(--ink-faint);
+    transition: transform 0.18s;
+    display: inline-block;
+  }
+  details.section[open] > summary .chev::before { transform: rotate(90deg); }
+  details.section .body { padding: 0; }
+  details.section .body-pad { padding: 14px 18px; }
+  details.section .body-pad.with-actions {
+    border-top: 1px solid var(--rule-soft);
+    background: #fafaf6;
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  details.section .body-pad.with-actions .count-info {
+    font-size: 13px;
+    color: var(--ink-soft);
+    margin-left: auto;
+  }
+
+  /* ---------- BANNERS ---------- */
+  .banner {
+    padding: 12px 16px;
+    border-radius: 4px;
+    margin-bottom: 16px;
+    font-size: 14px;
+    border: 1px solid;
+  }
+  .banner.ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
+  .banner.warn { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+  .banner.bad { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
+  .banner.info { background: #eef0f2; border-color: var(--rule); color: var(--ink-soft); }
+
+  /* ---------- APPROVAL CARDS ---------- */
+  .approval-card {
+    border: 1px solid var(--rule);
+    border-radius: 4px;
+    padding: 14px 16px;
+    margin-bottom: 10px;
+    background: #fff;
+  }
+  .approval-card .from-to {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 13px;
+    margin-bottom: 6px;
+  }
+  .approval-card .from-to .from { color: var(--bad); }
+  .approval-card .from-to .arrow { color: var(--ink-faint); margin: 0 8px; }
+  .approval-card .from-to .to { color: var(--ok); }
+  .approval-card .occur {
+    font-size: 12px;
+    color: var(--ink-faint);
+    margin-bottom: 10px;
+  }
+  .approval-card .choices {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .approval-card.decided.approved {
+    border-color: var(--ok);
+    background: var(--ok-soft);
+  }
+  .approval-card.decided.rejected {
+    border-color: var(--bad);
+    background: var(--bad-soft);
+  }
+  .approval-card .decided-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+
+  /* ---------- HIDDEN ---------- */
+  .hidden { display: none !important; }
+
+  /* ---------- UTILITY ---------- */
+  .row-removed td {
+    text-decoration: line-through;
+    color: var(--ink-faint);
+    background: #faf8f4 !important;
+  }
+  .pill {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    letter-spacing: 0.05em;
+    background: var(--rule-soft);
+    color: var(--ink-soft);
+  }
+  .pill.warn { background: var(--warn-soft); color: var(--warn); }
+  .pill.bad { background: var(--bad-soft); color: var(--bad); }
+  .pill.ok { background: var(--ok-soft); color: var(--ok); }
+
+  /* Footer */
+  footer.app-foot {
+    margin-top: 40px;
+    padding-top: 18px;
+    border-top: 1px solid var(--rule);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: var(--ink-faint);
+    text-align: center;
+  }
+
+  @media (max-width: 720px) {
+    .stat-grid { grid-template-columns: repeat(2, 1fr); }
+    h1 { font-size: 28px; }
+  }
+</style>
+</head>
+<body>
+<div class="frame">
+
+  <header class="app-head">
+    <h1>Navigate Check-in Import</h1>
+    <dl class="meta">
+      <dt>Version</dt>      <dd>1.2</dd>
+      <dt>Released</dt>     <dd>May 3, 2026</dd>
+      <dt>Developed by</dt> <dd>Josh Goldblatt using Claude</dd>
+    </dl>
+  </header>
+
+  <!-- ===================== STEP 1: UPLOAD ===================== -->
+  <section class="step" id="step-upload">
+    <div class="step-num">Step 01 — Upload</div>
+    <h2>Choose a check-in file and configure the import</h2>
+    <p class="lede">Accepts .xlsx, .xls, and .csv files. Column headers can vary in case and spacing.</p>
+
+    <label class="field">
+      <span class="lbl">File</span>
+      <input type="file" id="fileInput" accept=".xlsx,.xls,.csv">
+    </label>
+
+    <label class="field">
+      <span class="lbl">Office / Service Category (column C)</span>
+      <input type="text" id="officeInput" value="Career Services" placeholder="Career Services">
+    </label>
+
+    <div class="check-row">
+      <input type="checkbox" id="validateToggle" checked>
+      <label for="validateToggle">
+        Validate Student Service against the Career Services master list
+        <span class="hint">When on, fuzzy-matches services against 27 known values and shows you each suggested correction for approval. Turn off when uploading data for another office.</span>
+      </label>
+    </div>
+
+    <div class="actions">
+      <button class="btn" id="processBtn" disabled>Process file</button>
+    </div>
+
+    <div id="uploadError" class="banner bad hidden" style="margin-top:16px;"></div>
+  </section>
+
+  <!-- ===================== STEP 2: APPROVAL ===================== -->
+  <section class="step hidden" id="step-approval">
+    <div class="step-num">Step 02 — Review service corrections</div>
+    <h2>Approve or reject suggested fixes</h2>
+    <p class="lede">These services don't match the master list exactly. For each one, choose whether to apply the suggested correction, mark it as invalid (will appear in the dashboard for removal), or keep it as-is.</p>
+
+    <div id="approvalList"></div>
+
+    <div class="actions" style="margin-top:18px;">
+      <button class="btn secondary small" id="approveAllBtn">Approve all suggestions</button>
+      <button class="btn secondary small" id="rejectAllBtn">Mark all as invalid</button>
+      <button class="btn" id="continueBtn">Continue to dashboard</button>
+    </div>
+  </section>
+
+  <!-- ===================== STEP 3: DASHBOARD ===================== -->
+  <section class="step hidden" id="step-dashboard">
+    <div class="step-num">Step 03 — Dashboard</div>
+    <h2>Review &amp; clean</h2>
+    <p class="lede">Records you remove here will be excluded from the export. Removed rows can't be undone — re-upload the file to start over.</p>
+
+    <div class="stat-grid">
+      <div class="stat ok">
+        <div class="lbl">Final records</div>
+        <div class="val" id="statFinal">0</div>
+      </div>
+      <div class="stat">
+        <div class="lbl">Total in upload</div>
+        <div class="val" id="statTotal">0</div>
+      </div>
+      <div class="stat dup">
+        <div class="lbl">Duplicates</div>
+        <div class="val" id="statDup">0</div>
+      </div>
+      <div class="stat bad">
+        <div class="lbl">Invalid services</div>
+        <div class="val" id="statInvalid">0</div>
+      </div>
+    </div>
+
+    <details class="section" open>
+      <summary>
+        <span><span class="ttl">Per-service breakdown</span></span>
+        <span class="chev"></span>
+      </summary>
+      <div class="body">
+        <div class="table-wrap" style="border:none; border-radius:0;">
+          <table id="breakdownTable">
+            <thead>
+              <tr>
+                <th>Student Service</th>
+                <th class="num">Records</th>
+                <th class="num">Unique students</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+
+    <details class="section" id="dupSection">
+      <summary>
+        <span>
+          <span class="ttl">Duplicate records</span>
+          <span class="badge warn" id="dupBadge">0</span>
+        </span>
+        <span class="chev"></span>
+      </summary>
+      <div class="body">
+        <div class="body-pad with-actions">
+          <button class="btn danger small" id="removeAllDupBtn">Remove all duplicates from export</button>
+          <span class="count-info" id="dupRemovedInfo"></span>
+        </div>
+        <div class="table-wrap" style="border:none; border-radius:0;">
+          <table id="dupTable">
+            <thead>
+              <tr>
+                <th style="width:40px;"><input type="checkbox" id="dupSelectAll"></th>
+                <th>Student Name</th>
+                <th>Student ID</th>
+                <th>Student Service</th>
+                <th>Check In</th>
+                <th>Check Out</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="body-pad with-actions">
+          <button class="btn small" id="removeSelectedDupBtn">Remove selected from export</button>
+          <button class="btn secondary small" id="restoreDupBtn">Restore (re-include in export)</button>
+        </div>
+      </div>
+    </details>
+
+    <details class="section" id="invalidSection">
+      <summary>
+        <span>
+          <span class="ttl">Invalid services</span>
+          <span class="badge bad" id="invalidBadge">0</span>
+        </span>
+        <span class="chev"></span>
+      </summary>
+      <div class="body">
+        <div class="body-pad with-actions">
+          <button class="btn danger small" id="removeAllInvalidBtn">Remove all invalid from export</button>
+          <span class="count-info" id="invalidRemovedInfo"></span>
+        </div>
+        <div class="table-wrap" style="border:none; border-radius:0;">
+          <table id="invalidTable">
+            <thead>
+              <tr>
+                <th style="width:40px;"><input type="checkbox" id="invalidSelectAll"></th>
+                <th>Student Name</th>
+                <th>Student ID</th>
+                <th>Student Service (as uploaded)</th>
+                <th>Check In</th>
+                <th>Check Out</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="body-pad with-actions">
+          <button class="btn small" id="removeSelectedInvalidBtn">Remove selected from export</button>
+          <button class="btn secondary small" id="restoreInvalidBtn">Restore (re-include in export)</button>
+        </div>
+      </div>
+    </details>
+
+    <div class="actions" style="margin-top:24px;">
+      <button class="btn" id="exportBtn">Export CSV</button>
+      <button class="btn secondary" id="resetBtn">Start over</button>
+    </div>
+
+    <div id="exportInfo" class="banner ok hidden" style="margin-top:16px;"></div>
+  </section>
+
+  <footer class="app-foot">
+    LaGuardia Navigate Check-in Import App · v1.2 · May 3, 2026
+  </footer>
+
+</div>
+
+<script>
+/* =====================================================================
+   CONSTANTS
+===================================================================== */
+const MASTER_SERVICES = [
+  "Career Event - Career Panel",
+  "Career Event - Career/Job Fair",
+  "Career Event - Class Presentation",
+  "Career Event - Company Site Visit",
+  "Career Event - FYS Class Presentation",
+  "Career Event - General Career",
+  "Career Event - Industry Presentation",
+  "Career Event - Information Session",
+  "Career Event - Job Fair Prep",
+  "Career Event - Matching Fair",
+  "Career Event - Networking",
+  "Career Event - On-campus Interview",
+  "Career Event - Recruitment Session",
+  "Career Event - Service Learning Activity",
+  "Career Event - SOAR Professional Development",
+  "Career Event - Tabling",
+  "Career Office Visit - General information",
+  "Career Office Visit - Resource area",
+  "Career Office Visit - Schedule an appointment",
+  "Career Workshop - Career Exploration Planning",
+  "Career Workshop - Experiential Learning",
+  "Career Workshop - Internship and Job Search",
+  "Career Workshop - Interview Preparation",
+  "Career Workshop - LinkedIn",
+  "Career Workshop - Professional Development",
+  "Career Workshop - Resume",
+  "Career Workshop - SOAR Professional Development"
+];
+
+/* =====================================================================
+   GLOBAL STATE
+===================================================================== */
+const state = {
+  rawRows: [],          // {studentName, studentId, studentService, checkInDate, checkInTime, checkOutDate, checkOutTime}
+  processedRows: [],    // each row gets: __id, __isDup, __status ('valid'|'invalid'|'corrected'), __removed, __finalService
+  approvals: {},        // serviceName -> {suggestion, decision: 'approve'|'reject'|'keep'}
+  validateMode: true,
+  office: "Career Services"
+};
+
+/* =====================================================================
+   FILE UPLOAD WIRING
+===================================================================== */
+const fileInput = document.getElementById('fileInput');
+const officeInput = document.getElementById('officeInput');
+const validateToggle = document.getElementById('validateToggle');
+const processBtn = document.getElementById('processBtn');
+const uploadError = document.getElementById('uploadError');
+
+fileInput.addEventListener('change', () => {
+  processBtn.disabled = !fileInput.files.length;
+  uploadError.classList.add('hidden');
+});
+
+processBtn.addEventListener('click', async () => {
+  uploadError.classList.add('hidden');
+  const file = fileInput.files[0];
+  if (!file) return;
+
+  state.office = officeInput.value.trim() || "Career Services";
+  state.validateMode = validateToggle.checked;
+
+  try {
+    const rows = await parseFile(file);
+    if (!rows.length) {
+      showUploadError("No data rows found in the file.");
+      return;
+    }
+    state.rawRows = rows;
+    runProcessing();
+  } catch (err) {
+    console.error(err);
+    showUploadError("Could not parse the file: " + err.message);
+  }
+});
+
+function showUploadError(msg) {
+  uploadError.textContent = msg;
+  uploadError.classList.remove('hidden');
+}
+
+/* =====================================================================
+   FILE PARSING
+   - Uses SheetJS for .xlsx/.xls/.csv uniformly
+   - Flexible header matching: lowercased + whitespace stripped
+===================================================================== */
+function parseFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const data = new Uint8Array(e.target.result);
+        const wb = XLSX.read(data, { type: 'array', cellDates: true });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        // Get array of arrays so we can flexibly map headers
+        const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false, dateNF: 'm/d/yyyy' });
+        if (!aoa.length) return resolve([]);
+
+        const headerMap = mapHeaders(aoa[0]);
+        const rows = [];
+        for (let i = 1; i < aoa.length; i++) {
+          const r = aoa[i];
+          if (!r || r.every(v => v === '' || v == null)) continue;
+          const row = {
+            studentName: getCell(r, headerMap.studentName),
+            studentId: String(getCell(r, headerMap.studentId)).trim(),
+            studentService: String(getCell(r, headerMap.studentService)).trim(),
+            checkInDateRaw: getCell(r, headerMap.checkInDate),
+            checkInTimeRaw: getCell(r, headerMap.checkInTime),
+            checkOutDateRaw: getCell(r, headerMap.checkOutDate),
+            checkOutTimeRaw: getCell(r, headerMap.checkOutTime)
+          };
+          // Skip rows with no Student ID at all
+          if (!row.studentId) continue;
+          rows.push(row);
+        }
+        resolve(rows);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    reader.onerror = () => reject(new Error("File could not be read."));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function getCell(row, idx) {
+  if (idx == null || idx < 0) return '';
+  const v = row[idx];
+  return v == null ? '' : v;
+}
+
+function mapHeaders(headerRow) {
+  // Normalize: lowercase, strip non-alnum
+  const norm = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const headers = headerRow.map(norm);
+  const findIdx = (...candidates) => {
+    for (const c of candidates) {
+      const idx = headers.indexOf(norm(c));
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+  return {
+    studentName:    findIdx('studentname', 'name'),
+    studentId:      findIdx('studentid', 'id', 'empl', 'emplid'),
+    studentService: findIdx('studentservices', 'studentservice', 'service', 'services'),
+    checkInDate:    findIdx('checkindate', 'checkin', 'indate'),
+    checkInTime:    findIdx('checkintime', 'intime'),
+    checkOutDate:   findIdx('checkoutdate', 'checkout', 'outdate'),
+    checkOutTime:   findIdx('checkouttime', 'outtime')
+  };
+}
+
+/* =====================================================================
+   DATE/TIME NORMALIZATION
+   We accept several input shapes:
+    - JS Date (cellDates:true)
+    - "M/D/YYYY" or "YYYY-MM-DD" string
+    - Times: "HH:MM", "H:MM", "HH:MM:SS", "h:mm AM/PM", or fractional day
+   We output:  M/D/YYYY HH:MM   (24-hour, no zero-padded month/day)
+===================================================================== */
+function normalizeDate(val) {
+  if (val == null || val === '') return null;
+  if (val instanceof Date && !isNaN(val)) {
+    return { y: val.getFullYear(), m: val.getMonth() + 1, d: val.getDate() };
+  }
+  const s = String(val).trim();
+  // M/D/YYYY or MM/DD/YYYY
+  let m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})/);
+  if (m) {
+    let y = parseInt(m[3], 10);
+    if (y < 100) y += 2000;
+    return { y, m: parseInt(m[1], 10), d: parseInt(m[2], 10) };
+  }
+  // YYYY-MM-DD
+  m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) {
+    return { y: parseInt(m[1], 10), m: parseInt(m[2], 10), d: parseInt(m[3], 10) };
+  }
+  // Try Date parser as last resort
+  const d = new Date(s);
+  if (!isNaN(d)) return { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() };
+  return null;
+}
+
+function normalizeTime(val) {
+  if (val == null || val === '') return null;
+
+  // JS Date (SheetJS gives a Date for time cells with cellDates:true)
+  if (val instanceof Date && !isNaN(val)) {
+    return { h: val.getHours(), min: val.getMinutes() };
+  }
+  // Fractional day number from Excel
+  if (typeof val === 'number' && val >= 0 && val < 1) {
+    const totalMin = Math.round(val * 24 * 60);
+    return { h: Math.floor(totalMin / 60) % 24, min: totalMin % 60 };
+  }
+
+  const s = String(val).trim();
+
+  // "h:mm AM/PM" or "hh:mm:ss AM/PM"
+  let m = s.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM|am|pm)$/);
+  if (m) {
+    let h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    const ap = m[4].toUpperCase();
+    if (ap === 'PM' && h !== 12) h += 12;
+    if (ap === 'AM' && h === 12) h = 0;
+    return { h, min };
+  }
+  // "HH:MM" or "HH:MM:SS"
+  m = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+  if (m) {
+    return { h: parseInt(m[1], 10), min: parseInt(m[2], 10) };
+  }
+  return null;
+}
+
+function formatDateTime(dateObj, timeObj) {
+  if (!dateObj) return '';
+  const h = timeObj ? timeObj.h : 0;
+  const min = timeObj ? timeObj.min : 0;
+  const hh = String(h).padStart(2, '0');
+  const mm = String(min).padStart(2, '0');
+  return `${dateObj.m}/${dateObj.d}/${dateObj.y} ${hh}:${mm}`;
+}
+
+function dateKey(dateObj) {
+  if (!dateObj) return '';
+  return `${dateObj.y}-${String(dateObj.m).padStart(2,'0')}-${String(dateObj.d).padStart(2,'0')}`;
+}
+
+/* =====================================================================
+   PROCESSING — duplicates + service validation
+===================================================================== */
+function runProcessing() {
+  // 1) Build processed rows with normalized dates/times
+  const processed = state.rawRows.map((r, i) => {
+    const inDate = normalizeDate(r.checkInDateRaw);
+    const inTime = normalizeTime(r.checkInTimeRaw);
+    const outDate = normalizeDate(r.checkOutDateRaw);
+    const outTime = normalizeTime(r.checkOutTimeRaw);
+    return {
+      __id: i,
+      studentName: r.studentName,
+      studentId: r.studentId,
+      studentService: r.studentService,
+      inDate, inTime, outDate, outTime,
+      checkInStr: formatDateTime(inDate, inTime),
+      checkOutStr: formatDateTime(outDate, outTime),
+      __isDup: false,
+      __status: 'pending',
+      __removed: false,
+      __finalService: r.studentService
+    };
+  });
+
+  // 2) Mark duplicates: same Student ID + Student Service + Check In Date
+  //    First occurrence kept; subsequent occurrences flagged duplicate.
+  //    The service portion of the key is normalized (lowercased, whitespace
+  //    collapsed) so that "Career Event - Tabling" and "Career Event - Tabling "
+  //    are correctly identified as the same service.
+  const seen = new Map();
+  for (const row of processed) {
+    const svcKey = normalizeServiceName(row.studentService);
+    const key = `${row.studentId}||${svcKey}||${dateKey(row.inDate)}`;
+    if (seen.has(key)) {
+      row.__isDup = true;
+    } else {
+      seen.set(key, row.__id);
+    }
+  }
+
+  // 3) Service validation
+  state.processedRows = processed;
+  if (state.validateMode) {
+    runServiceValidation();
+  } else {
+    // Validation off: every service is "valid" as-is
+    for (const r of processed) {
+      r.__status = 'valid';
+      r.__finalService = r.studentService;
+    }
+    showDashboard();
+  }
+}
+
+/* =====================================================================
+   SERVICE VALIDATION (fuzzy)
+   Uses a combined similarity score: max of
+     - Jaccard token overlap (catches "Career Workshop - Job Search"
+       matching "Career Workshop - Internship and Job Search", which
+       Levenshtein alone misses because of the length gap)
+     - Levenshtein-based similarity (catches typos like "Resumee")
+   - Exact match (case-insensitive, whitespace-collapsed)        → valid
+   - similarity ≥ APPROVAL_THRESHOLD (0.55) → suggested correction (approval)
+   - similarity <  APPROVAL_THRESHOLD       → invalid (no suggestion)
+===================================================================== */
+const APPROVAL_THRESHOLD = 0.55;
+const STOP_WORDS = new Set(['and','or','of','the','a','an','to','in','on','for','with','&','-','/','(',')']);
+
+function normalizeServiceName(s) {
+  return String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function tokenize(s) {
+  const lower = String(s || '').toLowerCase().replace(/[^\w\s]/g, ' ');
+  return lower.split(/\s+/).filter(t => t && !STOP_WORDS.has(t));
+}
+
+function jaccard(a, b) {
+  const ta = new Set(tokenize(a));
+  const tb = new Set(tokenize(b));
+  if (!ta.size || !tb.size) return 0;
+  let inter = 0;
+  for (const t of ta) if (tb.has(t)) inter++;
+  const union = ta.size + tb.size - inter;
+  return union === 0 ? 0 : inter / union;
+}
+
+function levenshtein(a, b) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const dp = new Array(b.length + 1);
+  for (let j = 0; j <= b.length; j++) dp[j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1]
+        ? prev
+        : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[b.length];
+}
+
+function levSimilarity(a, b) {
+  const na = normalizeServiceName(a);
+  const nb = normalizeServiceName(b);
+  if (!na || !nb) return 0;
+  return 1 - levenshtein(na, nb) / Math.max(na.length, nb.length);
+}
+
+function similarity(a, b) {
+  // Token overlap weighted slightly < 1 so a true Levenshtein match wins ties
+  return Math.max(jaccard(a, b) * 0.95, levSimilarity(a, b));
+}
+
+function bestMatch(service) {
+  const na = normalizeServiceName(service);
+  // Exact match first (case- and whitespace-insensitive)
+  for (const m of MASTER_SERVICES) {
+    if (normalizeServiceName(m) === na) {
+      return { service: m, score: 1, exact: true };
+    }
+  }
+  // Fuzzy
+  let best = { service: null, score: 0, exact: false };
+  for (const m of MASTER_SERVICES) {
+    const s = similarity(service, m);
+    if (s > best.score) best = { service: m, score: s, exact: false };
+  }
+  return best;
+}
+
+function runServiceValidation() {
+  // Get unique services from the upload
+  const uniqueServices = [...new Set(state.processedRows.map(r => r.studentService))];
+
+  const needApproval = []; // {original, suggestion, score, occurrences}
+  const validExact = new Map(); // original (as in file) -> canonical master-list name
+  const invalidNoMatch = new Map(); // original -> count
+
+  for (const svc of uniqueServices) {
+    const match = bestMatch(svc);
+    const occurrences = state.processedRows.filter(r => r.studentService === svc).length;
+
+    if (match.exact) {
+      // Use the canonical master-list version, not the user's input.
+      // This corrects trailing spaces, case differences, and double-spaces
+      // that would otherwise leak into the export and could trip Navigate.
+      validExact.set(svc, match.service);
+    } else if (match.score >= APPROVAL_THRESHOLD) {
+      needApproval.push({
+        original: svc,
+        suggestion: match.service,
+        score: match.score,
+        occurrences
+      });
+    } else {
+      invalidNoMatch.set(svc, occurrences);
+    }
+  }
+
+  // Pre-mark valid-exact rows
+  for (const r of state.processedRows) {
+    if (validExact.has(r.studentService)) {
+      r.__status = 'valid';
+      r.__finalService = validExact.get(r.studentService);
+    } else if (invalidNoMatch.has(r.studentService)) {
+      r.__status = 'invalid';
+      r.__finalService = r.studentService;
+    }
+    // The "needApproval" rows stay 'pending' until decisions are made
+  }
+
+  if (needApproval.length === 0) {
+    // Nothing to approve — go straight to dashboard
+    showDashboard();
+  } else {
+    showApprovalScreen(needApproval);
+  }
+}
+
+/* =====================================================================
+   APPROVAL SCREEN
+===================================================================== */
+const stepApproval = document.getElementById('step-approval');
+const approvalList = document.getElementById('approvalList');
+const continueBtn = document.getElementById('continueBtn');
+const approveAllBtn = document.getElementById('approveAllBtn');
+const rejectAllBtn = document.getElementById('rejectAllBtn');
+
+function showApprovalScreen(items) {
+  document.getElementById('step-upload').classList.add('hidden');
+  stepApproval.classList.remove('hidden');
+
+  // Build state.approvals (decision: 'approve' | 'reject' | 'keep' | null)
+  state.approvals = {};
+  for (const it of items) {
+    state.approvals[it.original] = { ...it, decision: null };
+  }
+
+  renderApprovalList();
+  stepApproval.scrollIntoView({ behavior: 'smooth' });
+}
+
+function renderApprovalList() {
+  approvalList.innerHTML = '';
+  for (const original of Object.keys(state.approvals)) {
+    const a = state.approvals[original];
+    const card = document.createElement('div');
+    card.className = 'approval-card';
+    if (a.decision === 'approve') card.classList.add('decided', 'approved');
+    else if (a.decision === 'reject') card.classList.add('decided', 'rejected');
+
+    card.innerHTML = `
+      <div class="from-to">
+        <span class="from">"${escapeHtml(original)}"</span>
+        <span class="arrow">→</span>
+        <span class="to">"${escapeHtml(a.suggestion)}"</span>
+      </div>
+      <div class="occur">
+        ${a.occurrences} record${a.occurrences === 1 ? '' : 's'} affected · similarity ${(a.score * 100).toFixed(0)}%
+      </div>
+      <div class="choices">
+        ${a.decision === 'approve'
+          ? `<span class="decided-label">✓ Will use suggested name</span>`
+          : `<button class="btn small" data-act="approve" data-key="${escapeAttr(original)}">Use suggestion</button>`}
+        ${a.decision === 'reject'
+          ? `<span class="decided-label">✗ Will be marked invalid</span>`
+          : `<button class="btn secondary small" data-act="reject" data-key="${escapeAttr(original)}">Mark invalid</button>`}
+        ${a.decision !== null
+          ? `<button class="btn secondary small" data-act="undo" data-key="${escapeAttr(original)}">Undo</button>`
+          : ''}
+      </div>
+    `;
+    approvalList.appendChild(card);
+  }
+
+  // Wire buttons
+  approvalList.querySelectorAll('button[data-act]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.key;
+      const act = btn.dataset.act;
+      if (act === 'undo') state.approvals[key].decision = null;
+      else state.approvals[key].decision = act;
+      renderApprovalList();
+    });
+  });
+}
+
+approveAllBtn.addEventListener('click', () => {
+  for (const k of Object.keys(state.approvals)) state.approvals[k].decision = 'approve';
+  renderApprovalList();
+});
+rejectAllBtn.addEventListener('click', () => {
+  for (const k of Object.keys(state.approvals)) state.approvals[k].decision = 'reject';
+  renderApprovalList();
+});
+
+continueBtn.addEventListener('click', () => {
+  // Apply decisions to rows. Anything still null defaults to 'reject' (invalid)
+  // because we don't want unreviewed services slipping into the export.
+  for (const r of state.processedRows) {
+    if (r.__status === 'valid' || r.__status === 'invalid') continue;
+    const a = state.approvals[r.studentService];
+    if (!a) {
+      // Shouldn't happen, but be safe
+      r.__status = 'invalid';
+      r.__finalService = r.studentService;
+      continue;
+    }
+    if (a.decision === 'approve') {
+      r.__status = 'valid';
+      r.__finalService = a.suggestion;
+    } else {
+      // 'reject' or unset
+      r.__status = 'invalid';
+      r.__finalService = r.studentService;
+    }
+  }
+  showDashboard();
+});
+
+/* =====================================================================
+   DASHBOARD
+===================================================================== */
+const stepDashboard = document.getElementById('step-dashboard');
+
+function showDashboard() {
+  document.getElementById('step-upload').classList.add('hidden');
+  stepApproval.classList.add('hidden');
+  stepDashboard.classList.remove('hidden');
+  renderDashboard();
+  stepDashboard.scrollIntoView({ behavior: 'smooth' });
+}
+
+function renderDashboard() {
+  const rows = state.processedRows;
+  const total = rows.length;
+  const dupRows = rows.filter(r => r.__isDup);
+  const invalidRows = rows.filter(r => r.__status === 'invalid');
+  const finalRows = rows.filter(r => !r.__removed);
+
+  document.getElementById('statTotal').textContent = total;
+  document.getElementById('statDup').textContent = dupRows.length;
+  document.getElementById('statInvalid').textContent = state.validateMode ? invalidRows.length : '—';
+  document.getElementById('statFinal').textContent = finalRows.length;
+
+  // Per-service breakdown — based on current "kept" rows (not removed)
+  renderBreakdown(rows);
+
+  // Duplicates table
+  renderRowTable('dupTable', dupRows, 'dup');
+  document.getElementById('dupBadge').textContent = dupRows.length;
+  document.getElementById('dupBadge').className = 'badge ' + (dupRows.length ? 'warn' : '');
+  updateRemovedInfo('dupRemovedInfo', dupRows);
+
+  // Invalid table
+  if (state.validateMode) {
+    document.getElementById('invalidSection').classList.remove('hidden');
+    renderRowTable('invalidTable', invalidRows, 'invalid');
+    document.getElementById('invalidBadge').textContent = invalidRows.length;
+    document.getElementById('invalidBadge').className = 'badge ' + (invalidRows.length ? 'bad' : '');
+    updateRemovedInfo('invalidRemovedInfo', invalidRows);
+  } else {
+    document.getElementById('invalidSection').classList.add('hidden');
+  }
+}
+
+function updateRemovedInfo(elId, rows) {
+  const removed = rows.filter(r => r.__removed).length;
+  const el = document.getElementById(elId);
+  el.textContent = removed
+    ? `${removed} of ${rows.length} marked for removal`
+    : '';
+}
+
+function renderBreakdown(rows) {
+  // Group by __finalService for valid rows, and studentService for invalid
+  const groups = {};
+  for (const r of rows) {
+    if (r.__removed) continue;
+    const key = r.__status === 'invalid' ? r.studentService : r.__finalService;
+    if (!groups[key]) {
+      groups[key] = { service: key, status: r.__status, records: 0, students: new Set() };
+    }
+    groups[key].records++;
+    groups[key].students.add(r.studentId);
+  }
+
+  const list = Object.values(groups).sort((a, b) => {
+    // invalid last, then alpha
+    if (a.status === 'invalid' && b.status !== 'invalid') return 1;
+    if (b.status === 'invalid' && a.status !== 'invalid') return -1;
+    return a.service.localeCompare(b.service);
+  });
+
+  const tbody = document.querySelector('#breakdownTable tbody');
+  tbody.innerHTML = '';
+  if (!list.length) {
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:var(--ink-faint); padding:20px;">No records remain after removals.</td></tr>`;
+    return;
+  }
+  for (const g of list) {
+    const tr = document.createElement('tr');
+    const pillClass = g.status === 'invalid' ? 'bad' : 'ok';
+    const pillTxt = g.status === 'invalid' ? 'invalid' : 'valid';
+    tr.innerHTML = `
+      <td>${escapeHtml(g.service)}</td>
+      <td class="num">${g.records}</td>
+      <td class="num">${g.students.size}</td>
+      <td>${state.validateMode ? `<span class="pill ${pillClass}">${pillTxt}</span>` : ''}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+function renderRowTable(tableId, rows, kind) {
+  const tbody = document.querySelector(`#${tableId} tbody`);
+  tbody.innerHTML = '';
+  if (!rows.length) {
+    const colspan = 6;
+    tbody.innerHTML = `<tr><td colspan="${colspan}" style="text-align:center; color:var(--ink-faint); padding:20px;">None.</td></tr>`;
+    return;
+  }
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    if (r.__removed) tr.classList.add('row-removed');
+    const serviceDisplay = (kind === 'invalid')
+      ? r.studentService
+      : (r.__finalService !== r.studentService
+          ? `${escapeHtml(r.__finalService)} <span class="pill" title="originally: ${escapeAttr(r.studentService)}">corrected</span>`
+          : escapeHtml(r.studentService));
+    tr.innerHTML = `
+      <td><input type="checkbox" data-id="${r.__id}" data-kind="${kind}" ${r.__removed ? 'checked' : ''}></td>
+      <td>${escapeHtml(r.studentName)}</td>
+      <td class="mono">${escapeHtml(r.studentId)}</td>
+      <td>${kind === 'invalid' ? escapeHtml(r.studentService) : serviceDisplay}</td>
+      <td class="mono">${escapeHtml(r.checkInStr)}</td>
+      <td class="mono">${escapeHtml(r.checkOutStr)}</td>
+    `;
+    tbody.appendChild(tr);
+  }
+}
+
+/* ----- dashboard buttons ----- */
+function rowsForKind(kind) {
+  if (kind === 'dup') return state.processedRows.filter(r => r.__isDup);
+  return state.processedRows.filter(r => r.__status === 'invalid');
+}
+
+function applyRemoval(kind, ids, removed) {
+  const idSet = new Set(ids.map(String));
+  for (const r of rowsForKind(kind)) {
+    if (idSet.has(String(r.__id))) r.__removed = removed;
+  }
+  renderDashboard();
+}
+
+document.getElementById('removeAllDupBtn').addEventListener('click', () => {
+  for (const r of rowsForKind('dup')) r.__removed = true;
+  renderDashboard();
+});
+document.getElementById('removeAllInvalidBtn').addEventListener('click', () => {
+  for (const r of rowsForKind('invalid')) r.__removed = true;
+  renderDashboard();
+});
+
+document.getElementById('removeSelectedDupBtn').addEventListener('click', () => {
+  const ids = Array.from(document.querySelectorAll('#dupTable tbody input[type=checkbox]:checked')).map(cb => cb.dataset.id);
+  applyRemoval('dup', ids, true);
+});
+document.getElementById('removeSelectedInvalidBtn').addEventListener('click', () => {
+  const ids = Array.from(document.querySelectorAll('#invalidTable tbody input[type=checkbox]:checked')).map(cb => cb.dataset.id);
+  applyRemoval('invalid', ids, true);
+});
+document.getElementById('restoreDupBtn').addEventListener('click', () => {
+  const ids = Array.from(document.querySelectorAll('#dupTable tbody input[type=checkbox]:checked')).map(cb => cb.dataset.id);
+  applyRemoval('dup', ids, false);
+});
+document.getElementById('restoreInvalidBtn').addEventListener('click', () => {
+  const ids = Array.from(document.querySelectorAll('#invalidTable tbody input[type=checkbox]:checked')).map(cb => cb.dataset.id);
+  applyRemoval('invalid', ids, false);
+});
+
+document.getElementById('dupSelectAll').addEventListener('change', (e) => {
+  document.querySelectorAll('#dupTable tbody input[type=checkbox]').forEach(cb => cb.checked = e.target.checked);
+});
+document.getElementById('invalidSelectAll').addEventListener('change', (e) => {
+  document.querySelectorAll('#invalidTable tbody input[type=checkbox]').forEach(cb => cb.checked = e.target.checked);
+});
+
+document.getElementById('resetBtn').addEventListener('click', () => {
+  // Hard reset
+  state.rawRows = [];
+  state.processedRows = [];
+  state.approvals = {};
+  fileInput.value = '';
+  processBtn.disabled = true;
+  document.getElementById('exportInfo').classList.add('hidden');
+  document.getElementById('step-upload').classList.remove('hidden');
+  stepApproval.classList.add('hidden');
+  stepDashboard.classList.add('hidden');
+  document.getElementById('step-upload').scrollIntoView({ behavior: 'smooth' });
+});
+
+/* =====================================================================
+   EXPORT
+===================================================================== */
+document.getElementById('exportBtn').addEventListener('click', exportCSV);
+
+function exportCSV() {
+  // Final rows = not removed AND status === 'valid'
+  // (invalid rows that aren't manually removed still get excluded — they'd
+  //  fail Navigate import anyway. We're being defensive here.)
+  const finalRows = state.processedRows.filter(r => !r.__removed && r.__status === 'valid');
+
+  if (!finalRows.length) {
+    const banner = document.getElementById('exportInfo');
+    banner.className = 'banner bad';
+    banner.classList.remove('hidden');
+    banner.textContent = "Nothing to export — no valid rows remain.";
+    return;
+  }
+
+  const office = sanitizeForCSV(state.office);
+
+  const lines = [];
+  lines.push("GradesFirst Import Version=7,Institution ID=13263");
+  for (const r of finalRows) {
+    const fields = [
+      "visit",
+      "add",
+      office,
+      sanitizeForCSV(String(r.studentId)),
+      sanitizeForCSV(r.__finalService),
+      "group_id",
+      sanitizeForCSV(r.checkInStr),
+      sanitizeForCSV(r.checkOutStr)
+    ];
+    lines.push(fields.map(csvField).join(","));
+  }
+
+  // CRLF endings, no BOM, plain ASCII
+  const csv = lines.join("\r\n") + "\r\n";
+
+  // Use text/csv with charset=us-ascii to be explicit
+  const blob = new Blob([csv], { type: 'text/csv;charset=us-ascii' });
+  const url = URL.createObjectURL(blob);
+  const today = new Date();
+  const ymd = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
+  const officeForFile = state.office.replace(/[^A-Za-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'Import';
+  const filename = `Navigate_Checkin_Import_${officeForFile}_${ymd}.csv`;
+
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+
+  const banner = document.getElementById('exportInfo');
+  banner.className = 'banner ok';
+  banner.classList.remove('hidden');
+  banner.innerHTML = `Exported <strong>${filename}</strong> · ${finalRows.length} record${finalRows.length===1?'':'s'}.`;
+}
+
+// Replace smart quotes / non-breaking spaces / other Unicode oddities so the
+// output is plain ASCII and won't trip up Navigate's parser.
+function sanitizeForCSV(s) {
+  if (s == null) return '';
+  return String(s)
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")    // smart single quotes
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')    // smart double quotes
+    .replace(/[\u2013\u2014]/g, '-')                // en/em dash
+    .replace(/[\u00A0]/g, ' ')                      // non-breaking space
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')          // zero-width chars + BOM
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''); // control chars
+}
+
+function csvField(s) {
+  // Quote only if it contains comma, quote, or newline.
+  if (/[",\r\n]/.test(s)) {
+    return '"' + s.replace(/"/g, '""') + '"';
+  }
+  return s;
+}
+
+/* =====================================================================
+   UTIL
+===================================================================== */
+function escapeHtml(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function escapeAttr(s) {
+  return escapeHtml(s);
+}
+</script>
+</body>
+</html>
