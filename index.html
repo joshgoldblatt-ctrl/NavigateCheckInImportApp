@@ -2,12 +2,20 @@
 <!--
 ================================================================================
   App:          LaGuardia Navigate Data Import App - Check-ins
-  Version:      1.3
+  Version:      1.4
   Released:     December 8, 2026
   Developed by: Josh Goldblatt using Claude
 ================================================================================
   CHANGELOG (most recent first)
 --------------------------------------------------------------------------------
+  v1.4  2026-12-08
+    - Step 1 now lists the columns the upload needs (Student ID, Student
+      Services, Check In Date, Check In Time, Check Out Date, Check Out
+      Time; Student Name optional), with a note that header names can vary
+      and extra columns are ignored. No processing or export changes.
+    - Added a hint under the Office box: column C of a Navigate visit import
+      is the Location name, so the value must match a Navigate location.
+
   v1.3  2026-12-08
     - Fixed: a CSV saved as UTF-8 (without a BOM) that contained curly
       quotes, long dashes, non-breaking spaces or accented letters came
@@ -94,7 +102,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>LaGuardia Navigate Data Import App - Check-ins — v1.3</title>
+<title>LaGuardia Navigate Data Import App - Check-ins — v1.4</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -170,11 +178,22 @@
     width: 100%; max-width: 460px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 0;
     font-family: var(--font-body); font-size: 14px; background: var(--paper); color: var(--ink);
   }
+  label.field > .hint { display: block; color: var(--faint); font-size: 12px; margin-top: 4px; }
   .check-row { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 16px; }
   .check-row input[type="checkbox"] { margin-top: 3px; width: 15px; height: 15px; accent-color: var(--ink); }
   input[type="checkbox"] { accent-color: var(--ink); }
   .check-row label { flex: 1; font-size: 14px; cursor: pointer; }
   .check-row label .hint { display: block; color: var(--faint); font-size: 12px; margin-top: 2px; max-width: 78ch; }
+
+  /* ---------- Required columns list ---------- */
+  .req-cols { border: 1px solid var(--line); background: var(--wash); padding: 12px 14px; margin: 0 0 18px 0; max-width: 780px; }
+  .req-cols h3 { font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 6px 0; }
+  .req-cols .col { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 12px; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .req-cols .col:last-of-type { border-bottom: 0; }
+  .req-cols .col .f { font-family: var(--font-mono); font-size: 12px; }
+  .req-cols .col span:last-child { color: var(--muted); }
+  .req-cols .note { font-size: 12px; color: var(--faint); margin: 6px 0 0 0; }
+  @media (max-width: 480px) { .req-cols .col { grid-template-columns: minmax(0, 1fr); } }
 
   /* ---------- Buttons ---------- */
   .btn { display: inline-flex; align-items: center; padding: 8px 16px; border: 1px solid var(--ink); background: var(--ink); color: var(--paper);
@@ -262,7 +281,7 @@
         <p class="subtitle">Converts a check-in file into a Navigate (EAB) upload-ready CSV, after checking for duplicates and invalid services.</p>
       </div>
       <div class="meta-box">
-        <b>Version:</b><span>1.3</span>
+        <b>Version:</b><span>1.4</span>
         <b>Released:</b><span>December 8, 2026</span>
         <b>Developed by:</b><span>Josh Goldblatt using Claude</span>
       </div>
@@ -275,6 +294,18 @@
     <h2>Choose a check-in file and configure the import</h2>
     <p class="lede">Accepts .xlsx, .xls, and .csv files. Column headers can vary in case and spacing.</p>
 
+    <div class="req-cols">
+      <h3>Columns the file needs</h3>
+      <div class="col"><span class="f">Student ID</span><span>Required. Rows without a Student ID are skipped.</span></div>
+      <div class="col"><span class="f">Student Services</span><span>Required. With validation on, names are checked against the Career Services master list.</span></div>
+      <div class="col"><span class="f">Check In Date</span><span>Required. Also used to find duplicates.</span></div>
+      <div class="col"><span class="f">Check In Time</span><span>Required.</span></div>
+      <div class="col"><span class="f">Check Out Date</span><span>Required.</span></div>
+      <div class="col"><span class="f">Check Out Time</span><span>Required.</span></div>
+      <div class="col"><span class="f">Student Name</span><span>Optional. Shown in the review tables only; not exported.</span></div>
+      <p class="note">Header names can vary in case, spacing and punctuation. Extra columns are ignored. Times can be 12-hour or 24-hour; the export uses 24-hour time.</p>
+    </div>
+
     <label class="field">
       <span class="lbl">File</span>
       <input type="file" id="fileInput" accept=".xlsx,.xls,.csv">
@@ -283,6 +314,7 @@
     <label class="field">
       <span class="lbl">Office / service category (column C)</span>
       <input type="text" id="officeInput" value="Career Services" placeholder="Career Services">
+      <span class="hint">Must match the location name in Navigate exactly.</span>
     </label>
 
     <div class="check-row">
@@ -441,7 +473,7 @@
   </section>
 
   <footer class="app-foot">
-    LaGuardia Navigate Data Import App - Check-ins · v1.3 · December 8, 2026
+    LaGuardia Navigate Data Import App - Check-ins · v1.4 · December 8, 2026
   </footer>
 
 </div>
