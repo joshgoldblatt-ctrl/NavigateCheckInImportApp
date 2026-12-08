@@ -2,12 +2,49 @@
 <!--
 ================================================================================
   App:          LaGuardia Navigate Data Import App - Check-ins
-  Version:      1.2
-  Released:     May 3, 2026
+  Version:      1.3
+  Released:     December 8, 2026
   Developed by: Josh Goldblatt using Claude
 ================================================================================
   CHANGELOG (most recent first)
 --------------------------------------------------------------------------------
+  v1.3  2026-12-08
+    - Fixed: a CSV saved as UTF-8 (without a BOM) that contained curly
+      quotes, long dashes, non-breaking spaces or accented letters came
+      through garbled, because SheetJS read the raw CSV bytes as Latin-1
+      and sanitizeForCSV() never saw the real characters. With validation
+      off the garbled Student Service went into the export; with
+      validation on it showed in the approval cards and skewed the
+      similarity score. CSV uploads are now decoded before parsing: UTF-8
+      when the bytes are valid UTF-8, UTF-16 when a UTF-16 BOM is present,
+      otherwise Windows-1252. Excel uploads and plain-ASCII CSVs behave
+      exactly as before. Same fix as Navigate Relationship Import App 2.3.
+    - Fixed: sanitizeForCSV() now also removes any remaining non-ASCII
+      character (for example an accented letter in a service name or in
+      the Office box), so the export is always plain ASCII as the v1.0
+      design intended. Previously such a character was written as UTF-8.
+    - UI moved to the LaGuardia Standard Design, Mono, matching the
+      Advising Metrics App 9.0 (no changes to duplicate detection, service
+      matching, dates or the export format):
+      * Black, gray and white with one blue accent used only for meaning;
+        IBM Plex Sans and IBM Plex Mono; square corners, 1px frames, no
+        shadows; gray page with white panels; light and dark themes follow
+        the system setting; outline title icon (arrow entering a door)
+        after the h1.
+      * Header now follows the standard layout: app name, a one-line
+        purpose subtitle (replaces the "Function" row), and the Version /
+        Released / Developed by box on the right.
+      * All buttons are ink or outline; the red "Remove all" buttons are
+        ink. Stat numbers are no longer colored. Status colors remain only
+        where they carry a label: valid / invalid / corrected pills, the
+        count badges on Duplicate records and Invalid services, the
+        decided label on approval cards, and banner edges.
+      * Labels, buttons and table headers are no longer forced to
+        uppercase and read in sentence case. Navigate column names (Student
+        Name, Student ID, Student Service) and exported values are
+        unchanged. The check and cross symbols on decided approval cards
+        were removed.
+
   v1.2  2026-05-03
     - Removed the "LaGuardia Community College · CCPD" eyebrow line above
       the page title — it was visual noise that didn't add information,
@@ -56,442 +93,180 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>LaGuardia Navigate Data Import App - Check-ins — v1.2</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LaGuardia Navigate Data Import App - Check-ins — v1.3</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
-  :root {
-    --bg: #f5f3ee;
-    --panel: #ffffff;
-    --ink: #1a1a1a;
-    --ink-soft: #4a4a4a;
-    --ink-faint: #8a8580;
-    --rule: #d9d4cb;
-    --rule-soft: #ebe7df;
-    --accent: #8b2e2e;
-    --accent-soft: #f3e4e0;
-    --ok: #2d5f3f;
-    --ok-soft: #e3eee5;
-    --warn: #a06200;
-    --warn-soft: #f7ecd9;
-    --bad: #8b2e2e;
-    --bad-soft: #f3e0dc;
-    --shadow: 0 1px 0 rgba(0,0,0,0.04), 0 8px 24px -16px rgba(0,0,0,0.12);
+  /* ==========================================================================
+     DESIGN TOKENS: LaGuardia Standard Design, Mono.
+     Light values live in the bare :root. The two dark blocks redefine them.
+     ======================================================================== */
+  :root{
+    --page:#ebebe9;
+    --paper:#ffffff;
+    --wash:#f4f4f3;
+    --ink:#141414;
+    --muted:#5c5c5a;
+    --faint:#8a8a87;
+    --line:#d6d6d3;
+    --line-strong:#8a8a87;
+    --key:#0b5c7a;
+    --key-soft:#e3eef2;
+    --ok:#2f6b45;      --ok-soft:#e3efe7;
+    --warn:#7a5a0c;    --warn-soft:#f1ede1;
+    --danger:#9a2f22;  --danger-soft:#f4e3e0;
+    --font-body:"IBM Plex Sans","Segoe UI",Helvetica,Arial,sans-serif;
+    --font-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      color-scheme:dark;
+      --page:#0e0e0e; --paper:#151515; --wash:#1f1f1f; --ink:#ededeb; --muted:#a3a3a0; --faint:#7c7c79;
+      --line:#363634; --line-strong:#6e6e6b; --key:#7cc4de; --key-soft:#16303a;
+      --ok:#8fcaa3; --ok-soft:#17281d; --warn:#e2cf8f; --warn-soft:#2b2718;
+      --danger:#eba195; --danger-soft:#331b17;
+    }
+  }
+  :root[data-theme="dark"]{
+    color-scheme:dark;
+    --page:#0e0e0e; --paper:#151515; --wash:#1f1f1f; --ink:#ededeb; --muted:#a3a3a0; --faint:#7c7c79;
+    --line:#363634; --line-strong:#6e6e6b; --key:#7cc4de; --key-soft:#16303a;
+    --ok:#8fcaa3; --ok-soft:#17281d; --warn:#e2cf8f; --warn-soft:#2b2718;
+    --danger:#eba195; --danger-soft:#331b17;
   }
 
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
-  body {
-    font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
-    background: var(--bg);
-    color: var(--ink);
-    font-size: 15px;
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-  }
+  html { -webkit-text-size-adjust: 100%; background: var(--page); }
+  body { font-family: var(--font-body); background: var(--page); color: var(--ink); font-size: 15px; line-height: 1.5; }
+  @media print { html, body { background: #fff; } }
+  :focus-visible { outline: 2px solid var(--key); outline-offset: 2px; }
 
-  .frame {
-    max-width: 1180px;
-    margin: 0 auto;
-    padding: 32px 28px 80px;
-  }
+  .frame { max-width: 1120px; margin: 0 auto; padding: 32px 20px 64px; }
 
-  /* ---------- HEADER ---------- */
-  header.app-head {
-    border-bottom: 1px solid var(--ink);
-    padding-bottom: 18px;
-    margin-bottom: 28px;
-  }
-  .eyebrow {
-    font-family: 'JetBrains Mono', 'Menlo', monospace;
-    font-size: 11px;
-    letter-spacing: 0.18em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    margin-bottom: 10px;
-  }
-  h1 {
-    font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
-    font-weight: 400;
-    font-style: italic;
-    font-size: 36px;
-    line-height: 1.05;
-    margin: 0 0 14px 0;
-    letter-spacing: -0.01em;
-  }
-  .meta {
-    font-family: 'JetBrains Mono', 'Menlo', monospace;
-    font-size: 11.5px;
-    color: var(--ink-soft);
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 2px 14px;
-    max-width: 560px;
-  }
-  .meta dt { color: var(--ink-faint); }
-  .meta dd { margin: 0; }
+  /* ---------- Header ---------- */
+  header.app-head { margin-bottom: 28px; }
+  .brand-row { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px; border-bottom: 2px solid var(--ink); padding-bottom: 20px; }
+  h1 { font-size: 30px; font-weight: 600; line-height: 1.15; margin: 0; text-wrap: balance; display: flex; align-items: center; gap: 10px; }
+  h1 .title-icon { flex: 0 0 auto; width: 28px; height: 28px; color: var(--ink); }
+  .subtitle { color: var(--muted); margin: 8px 0 0; max-width: 64ch; }
+  .meta-box { font-size: 12.5px; color: var(--muted); line-height: 1.7; display: grid; grid-template-columns: auto auto; gap: 0 10px; align-content: end; }
+  .meta-box b { color: var(--ink); font-weight: 600; text-align: right; }
+  .meta-box span { white-space: nowrap; }
 
-  /* ---------- STEP CARD ---------- */
-  .step {
-    background: var(--panel);
-    border: 1px solid var(--rule);
-    border-radius: 4px;
-    padding: 24px 26px;
-    margin-bottom: 20px;
-    box-shadow: var(--shadow);
-  }
-  .step-num {
-    display: inline-block;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 10.5px;
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--accent);
-    margin-bottom: 6px;
-  }
-  .step h2 {
-    font-family: 'Iowan Old Style', Palatino, Georgia, serif;
-    font-weight: 400;
-    font-size: 22px;
-    margin: 0 0 4px 0;
-    letter-spacing: -0.005em;
-  }
-  .step .lede {
-    color: var(--ink-soft);
-    font-size: 14px;
-    margin: 0 0 18px 0;
-  }
+  /* ---------- Step panel ---------- */
+  .step { background: var(--paper); border: 1px solid var(--line-strong); padding: 20px; margin-bottom: 20px; }
+  .step-num { display: inline-block; font-family: var(--font-mono); font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+  .step h2 { font-size: 19px; font-weight: 600; margin: 0 0 4px 0; text-wrap: balance; }
+  .step .lede { color: var(--muted); font-size: 13.5px; margin: 0 0 18px 0; max-width: 78ch; }
 
-  /* ---------- FORM CONTROLS ---------- */
-  label.field {
-    display: block;
-    margin-bottom: 16px;
-  }
-  label.field > .lbl {
-    display: block;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 11px;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    margin-bottom: 6px;
-  }
+  /* ---------- Form controls ---------- */
+  label.field { display: block; margin-bottom: 16px; }
+  label.field > .lbl { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 4px; }
   input[type="text"], input[type="file"] {
-    width: 100%;
-    max-width: 460px;
-    padding: 9px 11px;
-    border: 1px solid var(--rule);
-    border-radius: 3px;
-    font-family: inherit;
-    font-size: 14px;
-    background: #fff;
-    color: var(--ink);
+    width: 100%; max-width: 460px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 0;
+    font-family: var(--font-body); font-size: 14px; background: var(--paper); color: var(--ink);
   }
-  input[type="text"]:focus, input[type="file"]:focus {
-    outline: none;
-    border-color: var(--ink);
-  }
-  input[type="file"] {
-    padding: 7px 8px;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 12px;
-  }
+  .check-row { display: flex; align-items: flex-start; gap: 9px; margin-bottom: 16px; }
+  .check-row input[type="checkbox"] { margin-top: 3px; width: 15px; height: 15px; accent-color: var(--ink); }
+  input[type="checkbox"] { accent-color: var(--ink); }
+  .check-row label { flex: 1; font-size: 14px; cursor: pointer; }
+  .check-row label .hint { display: block; color: var(--faint); font-size: 12px; margin-top: 2px; max-width: 78ch; }
 
-  .check-row {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-    margin-bottom: 16px;
-  }
-  .check-row input[type="checkbox"] {
-    margin-top: 3px;
-    width: 15px;
-    height: 15px;
-    accent-color: var(--accent);
-  }
-  .check-row label {
-    flex: 1;
-    font-size: 14px;
-    cursor: pointer;
-  }
-  .check-row label .hint {
-    display: block;
-    color: var(--ink-faint);
-    font-size: 13px;
-    margin-top: 2px;
-  }
+  /* ---------- Buttons ---------- */
+  .btn { display: inline-flex; align-items: center; padding: 8px 16px; border: 1px solid var(--ink); background: var(--ink); color: var(--paper);
+    font-family: var(--font-body); font-size: 13px; font-weight: 600; line-height: 1.2; cursor: pointer; border-radius: 0; }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.secondary { background: none; color: var(--ink); }
+  .btn.secondary:hover:not(:disabled) { background: var(--wash); }
+  .btn.danger { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+  .btn.small { padding: 6px 12px; font-size: 12px; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
 
-  /* ---------- BUTTONS ---------- */
-  .btn {
-    display: inline-block;
-    padding: 9px 18px;
-    border: 1px solid var(--ink);
-    background: var(--ink);
-    color: #fff;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 11.5px;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    cursor: pointer;
-    border-radius: 3px;
-    transition: all 0.12s;
-  }
-  .btn:hover { background: #000; }
-  .btn:disabled { background: var(--ink-faint); border-color: var(--ink-faint); cursor: not-allowed; }
-  .btn.secondary {
-    background: transparent;
-    color: var(--ink);
-  }
-  .btn.secondary:hover { background: var(--ink); color: #fff; }
-  .btn.danger {
-    background: var(--accent);
-    border-color: var(--accent);
-  }
-  .btn.danger:hover { background: #6a2222; border-color: #6a2222; }
-  .btn.small { padding: 6px 12px; font-size: 10.5px; }
+  /* ---------- Stat cards ---------- */
+  .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 22px; }
+  .stat { background: var(--paper); border: 1px solid var(--line-strong); padding: 14px 16px; display: flex; flex-direction: column-reverse; gap: 4px; }
+  .stat .lbl { font-size: 12.5px; color: var(--muted); }
+  .stat .val { font-size: 30px; font-weight: 600; line-height: 1.1; font-variant-numeric: tabular-nums; }
 
-  .actions {
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-    margin-top: 8px;
-  }
-
-  /* ---------- DASHBOARD ---------- */
-  .stat-grid {
-    display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 1px;
-    background: var(--rule);
-    border: 1px solid var(--rule);
-    border-radius: 4px;
-    margin-bottom: 22px;
-    overflow: hidden;
-  }
-  .stat {
-    background: #fff;
-    padding: 18px 18px;
-  }
-  .stat .lbl {
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 10px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    margin-bottom: 6px;
-  }
-  .stat .val {
-    font-family: 'Iowan Old Style', Palatino, Georgia, serif;
-    font-size: 32px;
-    font-weight: 400;
-    line-height: 1;
-  }
-  .stat.dup .val { color: var(--warn); }
-  .stat.bad .val { color: var(--bad); }
-  .stat.ok .val { color: var(--ok); }
-
-  /* ---------- TABLES ---------- */
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 13.5px;
-  }
-  th {
-    text-align: left;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 10.5px;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--ink-faint);
-    font-weight: 500;
-    padding: 10px 10px;
-    border-bottom: 1px solid var(--ink);
-    background: var(--bg);
-  }
-  td {
-    padding: 9px 10px;
-    border-bottom: 1px solid var(--rule-soft);
-    vertical-align: top;
-  }
-  tr:hover td { background: #fafaf6; }
+  /* ---------- Tables ---------- */
+  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 7px 10px; border-bottom: 1px solid var(--line-strong); background: var(--wash); white-space: nowrap; }
+  td { padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  td.mono { font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+  td.mono { font-family: var(--font-mono); font-size: 12.5px; }
+  .table-wrap { border: 1px solid var(--line-strong); overflow-x: auto; background: var(--paper); }
 
-  .table-wrap {
-    border: 1px solid var(--rule);
-    border-radius: 4px;
-    overflow: hidden;
-    background: #fff;
-  }
-
-  /* ---------- COLLAPSIBLE SECTIONS ---------- */
-  details.section {
-    border: 1px solid var(--rule);
-    border-radius: 4px;
-    background: #fff;
-    margin-bottom: 14px;
-    overflow: hidden;
-  }
-  details.section[open] { box-shadow: var(--shadow); }
-  details.section > summary {
-    padding: 14px 18px;
-    cursor: pointer;
-    list-style: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    user-select: none;
-    background: var(--bg);
-    border-bottom: 1px solid transparent;
-  }
-  details.section[open] > summary {
-    border-bottom: 1px solid var(--rule);
-  }
+  /* ---------- Collapsible sections ---------- */
+  details.section { border: 1px solid var(--line-strong); background: var(--paper); margin-bottom: 14px; }
+  details.section > summary { padding: 10px 14px; cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; user-select: none; background: var(--wash); }
+  details.section[open] > summary { border-bottom: 1px solid var(--line); }
   details.section > summary::-webkit-details-marker { display: none; }
-  details.section > summary .ttl {
-    font-family: 'Iowan Old Style', Palatino, Georgia, serif;
-    font-size: 17px;
-  }
-  details.section > summary .badge {
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 11px;
-    padding: 3px 9px;
-    border-radius: 99px;
-    background: var(--rule-soft);
-    color: var(--ink-soft);
-    margin-left: 10px;
-  }
-  details.section > summary .badge.warn { background: var(--warn-soft); color: var(--warn); }
-  details.section > summary .badge.bad { background: var(--bad-soft); color: var(--bad); }
-  details.section > summary .chev::before {
-    content: "›";
-    font-size: 22px;
-    color: var(--ink-faint);
-    transition: transform 0.18s;
-    display: inline-block;
-  }
+  details.section > summary .ttl { font-size: 15px; font-weight: 600; }
+  details.section > summary .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; background: var(--paper); border: 1px solid var(--line); color: var(--muted); margin-left: 10px; }
+  details.section > summary .badge.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  details.section > summary .badge.bad { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+  details.section > summary .chev::before { content: ">"; font-family: var(--font-mono); font-size: 12px; color: var(--muted); display: inline-block; }
   details.section[open] > summary .chev::before { transform: rotate(90deg); }
   details.section .body { padding: 0; }
-  details.section .body-pad { padding: 14px 18px; }
-  details.section .body-pad.with-actions {
-    border-top: 1px solid var(--rule-soft);
-    background: #fafaf6;
-    display: flex;
-    gap: 10px;
-    flex-wrap: wrap;
-    align-items: center;
-  }
-  details.section .body-pad.with-actions .count-info {
-    font-size: 13px;
-    color: var(--ink-soft);
-    margin-left: auto;
-  }
+  details.section .body-pad { padding: 12px 14px; }
+  details.section .body-pad.with-actions { border-top: 1px solid var(--line); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  details.section .body > .body-pad.with-actions:first-child { border-top: 0; border-bottom: 1px solid var(--line); }
+  details.section .body-pad.with-actions .count-info { font-size: 13px; color: var(--muted); margin-left: auto; }
 
-  /* ---------- BANNERS ---------- */
-  .banner {
-    padding: 12px 16px;
-    border-radius: 4px;
-    margin-bottom: 16px;
-    font-size: 14px;
-    border: 1px solid;
-  }
-  .banner.ok { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
-  .banner.warn { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
-  .banner.bad { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
-  .banner.info { background: #eef0f2; border-color: var(--rule); color: var(--ink-soft); }
+  /* ---------- Banners (status color on the edge, always with text) ---------- */
+  .banner { padding: 10px 14px; margin-bottom: 16px; font-size: 13.5px; border: 1px solid var(--line); border-left: 3px solid var(--ink); background: var(--paper); color: var(--muted); }
+  .banner strong { color: var(--ink); }
+  .banner.ok { border-left-color: var(--ok); }
+  .banner.warn { border-left-color: var(--warn); }
+  .banner.bad { border-left-color: var(--danger); color: var(--danger); }
+  .banner.info { border-left-color: var(--key); }
 
-  /* ---------- APPROVAL CARDS ---------- */
-  .approval-card {
-    border: 1px solid var(--rule);
-    border-radius: 4px;
-    padding: 14px 16px;
-    margin-bottom: 10px;
-    background: #fff;
-  }
-  .approval-card .from-to {
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 13px;
-    margin-bottom: 6px;
-  }
-  .approval-card .from-to .from { color: var(--bad); }
-  .approval-card .from-to .arrow { color: var(--ink-faint); margin: 0 8px; }
-  .approval-card .from-to .to { color: var(--ok); }
-  .approval-card .occur {
-    font-size: 12px;
-    color: var(--ink-faint);
-    margin-bottom: 10px;
-  }
-  .approval-card .choices {
-    display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .approval-card.decided.approved {
-    border-color: var(--ok);
-    background: var(--ok-soft);
-  }
-  .approval-card.decided.rejected {
-    border-color: var(--bad);
-    background: var(--bad-soft);
-  }
-  .approval-card .decided-label {
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 11px;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    color: var(--ink-soft);
-  }
+  /* ---------- Approval cards ---------- */
+  .approval-card { border: 1px solid var(--line-strong); padding: 14px 16px; margin-bottom: 10px; background: var(--paper); }
+  .approval-card .from-to { font-family: var(--font-mono); font-size: 13px; margin-bottom: 6px; }
+  .approval-card .from-to .from { color: var(--muted); }
+  .approval-card .from-to .arrow { color: var(--faint); margin: 0 8px; }
+  .approval-card .from-to .to { color: var(--ink); font-weight: 500; }
+  .approval-card .occur { font-size: 12px; color: var(--faint); margin-bottom: 10px; }
+  .approval-card .choices { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .approval-card.decided.approved { border-left: 3px solid var(--ok); background: var(--wash); }
+  .approval-card.decided.rejected { border-left: 3px solid var(--danger); background: var(--wash); }
+  .approval-card .decided-label { font-size: 12px; font-weight: 600; padding: 2px 8px; }
+  .approval-card.approved .decided-label { background: var(--ok-soft); color: var(--ok); }
+  .approval-card.rejected .decided-label { background: var(--danger-soft); color: var(--danger); }
 
-  /* ---------- HIDDEN ---------- */
   .hidden { display: none !important; }
 
-  /* ---------- UTILITY ---------- */
-  .row-removed td {
-    text-decoration: line-through;
-    color: var(--ink-faint);
-    background: #faf8f4 !important;
-  }
-  .pill {
-    display: inline-block;
-    padding: 2px 8px;
-    border-radius: 99px;
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 10.5px;
-    letter-spacing: 0.05em;
-    background: var(--rule-soft);
-    color: var(--ink-soft);
-  }
-  .pill.warn { background: var(--warn-soft); color: var(--warn); }
-  .pill.bad { background: var(--bad-soft); color: var(--bad); }
-  .pill.ok { background: var(--ok-soft); color: var(--ok); }
+  .row-removed td { text-decoration: line-through; color: var(--faint); }
+  .pill { display: inline-block; padding: 2px 8px; font-size: 12px; font-weight: 600; background: var(--wash); border: 1px solid var(--line); color: var(--muted); }
+  .pill.warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
+  .pill.bad { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+  .pill.ok { background: var(--ok-soft); border-color: transparent; color: var(--ok); }
 
-  /* Footer */
-  footer.app-foot {
-    margin-top: 40px;
-    padding-top: 18px;
-    border-top: 1px solid var(--rule);
-    font-family: 'JetBrains Mono', monospace;
-    font-size: 11px;
-    color: var(--ink-faint);
-    text-align: center;
-  }
+  footer.app-foot { margin-top: 40px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--faint); text-align: center; }
 
-  @media (max-width: 720px) {
-    .stat-grid { grid-template-columns: repeat(2, 1fr); }
-    h1 { font-size: 28px; }
-  }
+  @media (max-width: 720px) { .stat-grid { grid-template-columns: repeat(2, 1fr); } }
 </style>
 </head>
 <body>
 <div class="frame">
 
   <header class="app-head">
-    <h1>Navigate Data Import App - Check-ins</h1>
-    <dl class="meta">
-      <dt>Function</dt>      <dd>Converts file to EAB upload ready</dd>
-      <dt>Version</dt>      <dd>1.2</dd>
-      <dt>Released</dt>     <dd>May 3, 2026</dd>
-      <dt>Developed by</dt> <dd>Josh Goldblatt using Claude</dd>
-    </dl>
+    <div class="brand-row">
+      <div>
+        <h1><span>Navigate Data Import App - Check-ins</span><svg class="title-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h5v16h-5"/><path d="M4 12h11"/><path d="M11 8l4 4-4 4"/></svg></h1>
+        <p class="subtitle">Converts a check-in file into a Navigate (EAB) upload-ready CSV, after checking for duplicates and invalid services.</p>
+      </div>
+      <div class="meta-box">
+        <b>Version:</b><span>1.3</span>
+        <b>Released:</b><span>December 8, 2026</span>
+        <b>Developed by:</b><span>Josh Goldblatt using Claude</span>
+      </div>
+    </div>
   </header>
 
   <!-- ===================== STEP 1: UPLOAD ===================== -->
@@ -506,7 +281,7 @@
     </label>
 
     <label class="field">
-      <span class="lbl">Office / Service Category (column C)</span>
+      <span class="lbl">Office / service category (column C)</span>
       <input type="text" id="officeInput" value="Career Services" placeholder="Career Services">
     </label>
 
@@ -571,7 +346,7 @@
         <span class="chev"></span>
       </summary>
       <div class="body">
-        <div class="table-wrap" style="border:none; border-radius:0;">
+        <div class="table-wrap" style="border:none;">
           <table id="breakdownTable">
             <thead>
               <tr>
@@ -600,7 +375,7 @@
           <button class="btn danger small" id="removeAllDupBtn">Remove all duplicates from export</button>
           <span class="count-info" id="dupRemovedInfo"></span>
         </div>
-        <div class="table-wrap" style="border:none; border-radius:0;">
+        <div class="table-wrap" style="border:none;">
           <table id="dupTable">
             <thead>
               <tr>
@@ -608,8 +383,8 @@
                 <th>Student Name</th>
                 <th>Student ID</th>
                 <th>Student Service</th>
-                <th>Check In</th>
-                <th>Check Out</th>
+                <th>Check in</th>
+                <th>Check out</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -635,7 +410,7 @@
           <button class="btn danger small" id="removeAllInvalidBtn">Remove all invalid from export</button>
           <span class="count-info" id="invalidRemovedInfo"></span>
         </div>
-        <div class="table-wrap" style="border:none; border-radius:0;">
+        <div class="table-wrap" style="border:none;">
           <table id="invalidTable">
             <thead>
               <tr>
@@ -643,8 +418,8 @@
                 <th>Student Name</th>
                 <th>Student ID</th>
                 <th>Student Service (as uploaded)</th>
-                <th>Check In</th>
-                <th>Check Out</th>
+                <th>Check in</th>
+                <th>Check out</th>
               </tr>
             </thead>
             <tbody></tbody>
@@ -666,7 +441,7 @@
   </section>
 
   <footer class="app-foot">
-    LaGuardia Navigate Data Import App - Check-ins · v1.2 · May 3, 2026
+    LaGuardia Navigate Data Import App - Check-ins · v1.3 · December 8, 2026
   </footer>
 
 </div>
@@ -762,13 +537,31 @@ function showUploadError(msg) {
    - Uses SheetJS for .xlsx/.xls/.csv uniformly
    - Flexible header matching: lowercased + whitespace stripped
 ===================================================================== */
+/* CSV text decoding. SheetJS reads raw CSV bytes as Latin-1, which garbles
+   UTF-8 characters (curly quotes, dashes, accented letters) before
+   sanitizeForCSV() can see them. Decode the bytes here instead: UTF-8 when
+   the bytes are valid UTF-8 (with or without a BOM), UTF-16 when a UTF-16 BOM
+   is present, otherwise Windows-1252 (the usual encoding of Excel's plain
+   "CSV" on Windows). Excel workbooks (.xlsx / .xls) are not affected. */
+function decodeCsvBytes(bytes) {
+  if (bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE) return new TextDecoder('utf-16le').decode(bytes);
+  if (bytes.length >= 2 && bytes[0] === 0xFE && bytes[1] === 0xFF) return new TextDecoder('utf-16be').decode(bytes);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch (err) {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
 function parseFile(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
         const data = new Uint8Array(e.target.result);
-        const wb = XLSX.read(data, { type: 'array', cellDates: true });
+        const wb = /\.csv$/i.test(file.name)
+          ? XLSX.read(decodeCsvBytes(data), { type: 'string', cellDates: true })
+          : XLSX.read(data, { type: 'array', cellDates: true });
         const ws = wb.Sheets[wb.SheetNames[0]];
         // Get array of arrays so we can flexibly map headers
         const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false, dateNF: 'm/d/yyyy' });
@@ -1138,10 +931,10 @@ function renderApprovalList() {
       </div>
       <div class="choices">
         ${a.decision === 'approve'
-          ? `<span class="decided-label">✓ Will use suggested name</span>`
+          ? `<span class="decided-label">Will use suggested name</span>`
           : `<button class="btn small" data-act="approve" data-key="${escapeAttr(original)}">Use suggestion</button>`}
         ${a.decision === 'reject'
-          ? `<span class="decided-label">✗ Will be marked invalid</span>`
+          ? `<span class="decided-label">Will be marked invalid</span>`
           : `<button class="btn secondary small" data-act="reject" data-key="${escapeAttr(original)}">Mark invalid</button>`}
         ${a.decision !== null
           ? `<button class="btn secondary small" data-act="undo" data-key="${escapeAttr(original)}">Undo</button>`
@@ -1273,7 +1066,7 @@ function renderBreakdown(rows) {
   const tbody = document.querySelector('#breakdownTable tbody');
   tbody.innerHTML = '';
   if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:var(--ink-faint); padding:20px;">No records remain after removals.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:var(--faint); padding:20px;">No records remain after removals.</td></tr>`;
     return;
   }
   for (const g of list) {
@@ -1295,7 +1088,7 @@ function renderRowTable(tableId, rows, kind) {
   tbody.innerHTML = '';
   if (!rows.length) {
     const colspan = 6;
-    tbody.innerHTML = `<tr><td colspan="${colspan}" style="text-align:center; color:var(--ink-faint); padding:20px;">None.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${colspan}" style="text-align:center; color:var(--faint); padding:20px;">None.</td></tr>`;
     return;
   }
   for (const r of rows) {
@@ -1451,7 +1244,8 @@ function sanitizeForCSV(s) {
     .replace(/[\u2013\u2014]/g, '-')                // en/em dash
     .replace(/[\u00A0]/g, ' ')                      // non-breaking space
     .replace(/[\u200B-\u200D\uFEFF]/g, '')          // zero-width chars + BOM
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ''); // control chars
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '') // control chars
+    .replace(/[^\x09\x0A\x0D\x20-\x7E]/g, '');                 // anything else non-ASCII
 }
 
 function csvField(s) {
