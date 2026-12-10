@@ -2,12 +2,22 @@
 <!--
 ================================================================================
   App:          LaGuardia Navigate Data Import App - Check-ins
-  Version:      1.4
-  Released:     December 8, 2026
+  Version:      1.5
+  Released:     December 10, 2026
   Developed by: Josh Goldblatt using Claude
 ================================================================================
   CHANGELOG (most recent first)
 --------------------------------------------------------------------------------
+  v1.5  2026-12-10
+    - Step 1 "Columns the file needs" box now shows an example format next
+      to each date and time column: MM/DD/YYYY for Check In Date and Check
+      Out Date, HH:MM AM/PM for Check In Time and Check Out Time. The note
+      under the list names the other shapes the app already reads
+      (M/D/YYYY, YYYY-MM-DD, Excel date cells, 24-hour HH:MM). Wording
+      only: no change to parsing, validation or the export.
+    - Not included here: the optional Location column added to the CUNY
+      version (its v1.1). This version keeps the Office box, which defaults
+      to Career Services.
   v1.4  2026-12-08
     - Step 1 now lists the columns the upload needs (Student ID, Student
       Services, Check In Date, Check In Time, Check Out Date, Check Out
@@ -102,7 +112,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>LaGuardia Navigate Data Import App - Check-ins — v1.4</title>
+<title>LaGuardia Navigate Data Import App - Check-ins — v1.5</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -192,6 +202,7 @@
   .req-cols .col:last-of-type { border-bottom: 0; }
   .req-cols .col .f { font-family: var(--font-mono); font-size: 12px; }
   .req-cols .col span:last-child { color: var(--muted); }
+  .req-cols .col code { font-family: var(--font-mono); font-size: 12px; color: var(--ink); background: var(--paper); border: 1px solid var(--line); padding: 0 5px; white-space: nowrap; }
   .req-cols .note { font-size: 12px; color: var(--faint); margin: 6px 0 0 0; }
   @media (max-width: 480px) { .req-cols .col { grid-template-columns: minmax(0, 1fr); } }
 
@@ -281,8 +292,8 @@
         <p class="subtitle">Converts a check-in file into a Navigate (EAB) upload-ready CSV, after checking for duplicates and invalid services.</p>
       </div>
       <div class="meta-box">
-        <b>Version:</b><span>1.4</span>
-        <b>Released:</b><span>December 8, 2026</span>
+        <b>Version:</b><span>1.5</span>
+        <b>Released:</b><span>December 10, 2026</span>
         <b>Developed by:</b><span>Josh Goldblatt using Claude</span>
       </div>
     </div>
@@ -298,12 +309,12 @@
       <h3>Columns the file needs</h3>
       <div class="col"><span class="f">Student ID</span><span>Required. Rows without a Student ID are skipped.</span></div>
       <div class="col"><span class="f">Student Services</span><span>Required. With validation on, names are checked against the Career Services master list.</span></div>
-      <div class="col"><span class="f">Check In Date</span><span>Required. Also used to find duplicates.</span></div>
-      <div class="col"><span class="f">Check In Time</span><span>Required.</span></div>
-      <div class="col"><span class="f">Check Out Date</span><span>Required.</span></div>
-      <div class="col"><span class="f">Check Out Time</span><span>Required.</span></div>
+      <div class="col"><span class="f">Check In Date</span><span>Required. Format <code>MM/DD/YYYY</code>. Also used to find duplicates.</span></div>
+      <div class="col"><span class="f">Check In Time</span><span>Required. Format <code>HH:MM AM/PM</code>.</span></div>
+      <div class="col"><span class="f">Check Out Date</span><span>Required. Format <code>MM/DD/YYYY</code>.</span></div>
+      <div class="col"><span class="f">Check Out Time</span><span>Required. Format <code>HH:MM AM/PM</code>.</span></div>
       <div class="col"><span class="f">Student Name</span><span>Optional. Shown in the review tables only; not exported.</span></div>
-      <p class="note">Header names can vary in case, spacing and punctuation. Extra columns are ignored. Times can be 12-hour or 24-hour; the export uses 24-hour time.</p>
+      <p class="note">Header names can vary in case, spacing and punctuation. Extra columns are ignored. Dates can also be M/D/YYYY, YYYY-MM-DD or Excel date cells. Times can also be 24-hour (HH:MM); the export uses 24-hour time.</p>
     </div>
 
     <label class="field">
@@ -473,7 +484,7 @@
   </section>
 
   <footer class="app-foot">
-    LaGuardia Navigate Data Import App - Check-ins · v1.4 · December 8, 2026
+    LaGuardia Navigate Data Import App - Check-ins · v1.5 · December 10, 2026
   </footer>
 
 </div>
